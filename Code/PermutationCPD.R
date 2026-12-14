@@ -146,14 +146,14 @@ find_change_points <- function(n, detect) {
   as.integer(cps[cps >= 1 & cps < n])
 }
 
-seasonal_minseglen <- function(x) max(3, round(4 * length(x) / diff(range(x))))
+MIN_SEG_LEN <- 5
 
 analyze_series <- function(x, y) {
   n <- length(y)
   mean_cps <- find_change_points(n, function() {
-    cpts(cpt.mean(y / sd(y), method = "PELT", penalty = "AIC", minseglen = seasonal_minseglen(x)))
+    cpts(cpt.mean(y / sd(y), method = "PELT", penalty = "AIC", minseglen = MIN_SEG_LEN))
   })
-  var_cps <- find_change_points(n, function() cpts(cpt.var(y, method = "PELT", penalty = "AIC")))
+  var_cps <- find_change_points(n, function() cpts(cpt.var(y, method = "PELT", penalty = "AIC", minseglen = MIN_SEG_LEN)))
   boundary_x <- function(cps) (x[cps] + x[cps + 1]) / 2
 
   mean_ends <- c(mean_cps, n)
@@ -262,7 +262,6 @@ for (var in names(variables)) {
   for (i in seq_len(nrow(cameras))) {
     cam <- cameras$camera[i]
 
-    # Top panel: annual (water-year) aggregate; season = 0 in the results CSV
     df <- annual[[var]] %>% filter(camera == cam) %>% arrange(WY)
     fit <- analyze_series(df$WY, df$value)
     panels <- list(panel_plot(df, fit, spec, "Annual", is_fp = var == "fp", title_size = 14, tag_x = 0.01))
@@ -292,6 +291,20 @@ for (var in names(variables)) {
     ggsave(file, canvas, width = 11, height = 11, dpi = 300, bg = "white", device = ragg::agg_png)
     cat(sprintf("saved %s\n", basename(file)))
   }
+}
+
+DECEMBER <- 12
+december_fp <- fp_daily %>%
+  filter(!is.na(value), as.integer(format(date, "%m")) == 12) %>%
+  mutate(WY = water_year(date)) %>%
+  group_by(camera, WY) %>%
+  summarise(n = n(), value = mean(value), .groups = "drop") %>%
+  filter(n / 31 >= MIN_COVERAGE_MEAN, WY >= START_WY, WY <= END_WY)
+for (i in seq_len(nrow(cameras))) {
+  cam <- cameras$camera[i]
+  df <- december_fp %>% filter(camera == cam) %>% arrange(WY)
+  fit <- analyze_series(df$WY, df$value)
+  results[[length(results) + 1]] <- fit_records(df, fit, cam, "fp", DECEMBER)
 }
 
 write.csv(bind_rows(results), file.path(root, "Data", "permutation_cpd_results.csv"), row.names = FALSE)
