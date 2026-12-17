@@ -214,7 +214,7 @@ panel_plot <- function(df, fit, spec, title, is_fp, title_size = 12, tag_x = 0.0
     scale_x_continuous(breaks = scales::breaks_width(2), expand = expansion(add = 0.6)) +
     scale_y_continuous(expand = expansion(0), breaks = function(l) {
       b <- scales::breaks_pretty(5)(l)
-      b[b >= 0 & b <= 1e9]
+      if (isTRUE(spec$allow_negative)) b else b[b >= 0 & b <= 1e9]
     }) +
     coord_cartesian(ylim = y_limits(df$value, is_fp), clip = "on") +
     labs(x = NULL, y = spec$ylab, title = title) +
@@ -306,5 +306,51 @@ for (i in seq_len(nrow(cameras))) {
   fit <- analyze_series(df$WY, df$value)
   results[[length(results) + 1]] <- fit_records(df, fit, cam, "fp", DECEMBER)
 }
+
+grace_file <- list.files(file.path(root, "Data"), pattern = "grace", full.names = TRUE, ignore.case = TRUE)[1]
+grace_raw <- read.csv(grace_file, fileEncoding = "UTF-8-BOM", check.names = FALSE)
+grace_obs <- data.frame(date = as.Date(substr(grace_raw[[1]], 1, 10)), value = grace_raw[[2]]) %>%
+  mutate(month = as.Date(format(date, "%Y-%m-01"))) %>%
+  group_by(month) %>%
+  summarise(value = mean(value), .groups = "drop")
+grace_months <- data.frame(month = seq(min(grace_obs$month), max(grace_obs$month), by = "month")) %>%
+  left_join(grace_obs, by = "month")
+grace_months$value <- zoo::na.approx(grace_months$value, maxgap = 2, na.rm = FALSE)
+grace_monthly <- grace_months %>%
+  filter(!is.na(value)) %>%
+  transmute(date = month, value, WY = water_year(month), Season = season_of(month)) %>%
+  filter(WY >= START_WY, WY <= END_WY)
+season_months <- c(4, 3, 3, 2)
+grace_annual <- grace_monthly %>%
+  group_by(WY) %>%
+  summarise(n = n(), value = mean(value), .groups = "drop") %>%
+  filter(n >= 9) %>%
+  arrange(WY)
+grace_seasonal <- grace_monthly %>%
+  group_by(WY, Season) %>%
+  summarise(n = n(), value = mean(value), .groups = "drop") %>%
+  filter(n / season_months[Season] >= 0.75)
+
+grace_spec <- list(title = "Terrestrial Water Storage", ylab = "TWS Anomaly (cm)", color = "saddlebrown", allow_negative = TRUE)
+grace_fit <- analyze_series(grace_annual$WY, grace_annual$value)
+grace_panels <- list(panel_plot(grace_annual, grace_fit, grace_spec, "Annual", is_fp = FALSE, title_size = 14, tag_x = 0.01))
+results[[length(results) + 1]] <- fit_records(grace_annual, grace_fit, 0, "grace", 0)
+for (s in 1:4) {
+  df <- grace_seasonal %>% filter(Season == s) %>% arrange(WY)
+  fit <- analyze_series(df$WY, df$value)
+  grace_panels[[s + 1]] <- panel_plot(df, fit, grace_spec, season_labels[s], is_fp = FALSE)
+  results[[length(results) + 1]] <- fit_records(df, fit, 0, "grace", s)
+}
+grace_figure <- wrap_plots(grace_panels, design = "AA\nBC\nDE", heights = c(0.75, 0.65, 0.65)) +
+  plot_annotation(
+    title = "Regional Terrestrial Water Storage Change-Points",
+    tag_levels = "a", tag_suffix = ")",
+    theme = theme(
+      plot.title = element_text(size = 18, hjust = 0.5, margin = margin(b = 20)),
+      plot.margin = margin(t = 19, r = 5.5, b = 20, l = 5.5)
+    )
+  )
+ggsave(file.path(out_dir, "grace_cpd.png"), ggdraw(patchworkGrob(grace_figure)), width = 11, height = 11, dpi = 300, bg = "white", device = ragg::agg_png)
+cat("saved grace_cpd.png\n")
 
 write.csv(bind_rows(results), file.path(root, "Data", "permutation_cpd_results.csv"), row.names = FALSE)
